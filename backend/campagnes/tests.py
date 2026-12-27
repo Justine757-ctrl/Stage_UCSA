@@ -1,11 +1,12 @@
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import Mock
 
 import pytest
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from campagnes.models import Campagne, EtatCampagne
-from campagnes.services import RegleMetierException, creer_campagne
+from campagnes.services import RegleMetierException, creer_campagne, verifier_transition
 from comptes.models import Role, Utilisateur
 
 URL = "/api/campagnes/"
@@ -92,3 +93,80 @@ def test_etudiant_ne_peut_pas_creer_campagne(client, etudiant):
 def test_creation_refusee_sans_connexion(client, db):
     r = client.post(URL, VALIDE, format="json")
     assert r.status_code == 401
+
+
+# ---------- Cycle de vie (US03), RG04 et RG21 ----------
+
+def _campagne(etat):
+    return Campagne(libelle="X", date_ouverture=date(2027, 1, 15),
+                    date_cloture=date(2027, 3, 1), etat=etat)
+
+
+@pytest.mark.parametrize("ancien, nouveau", [
+    ("BROUILLON", "PLANIFIEE"), ("PLANIFIEE", "OUVERTE"),
+    ("OUVERTE", "FERMEE"), ("FERMEE", "ARCHIVEE"),
+])
+def test_transitions_autorisees(ancien, nouveau):
+    verifier_transition(_campagne(ancien), nouveau, jour=date(2027, 1, 20))
+
+
+@pytest.mark.parametrize("ancien, nouveau", [
+    ("BROUILLON", "OUVERTE"), ("FERMEE", "OUVERTE"),
+    ("OUVERTE", "BROUILLON"), ("ARCHIVEE", "FERMEE"), ("OUVERTE", "OUVERTE"),
+])
+def test_transitions_interdites(ancien, nouveau):
+    with pytest.raises(RegleMetierException):
+        verifier_transition(_campagne(ancien), nouveau, jour=date(2027, 1, 20))
+
+
+def test_ouverture_refusee_apres_la_date_de_cloture():
+    with pytest.raises(RegleMetierException):
+        verifier_transition(_campagne("PLANIFIEE"), "OUVERTE", jour=date(2027, 3, 2))
+
+
+@pytest.mark.parametrize("etat, jour, attendu", [
+    ("OUVERTE", date(2027, 1, 14), False),
+    ("OUVERTE", date(2027, 1, 15), True),
+    ("OUVERTE", date(2027, 3, 1), True),
+    ("OUVERTE", date(2027, 3, 2), False),
+    ("FERMEE", date(2027, 1, 20), False),
+])
+def test_periode_de_candidature(etat, jour, attendu):
+    # RG04
+    assert _campagne(etat).accepte_candidatures(jour) is attendu
+
+
+@pytest.fixture
+def campagne(db):
+    aujourd_hui = timezone.localdate()
+    return Campagne.objects.create(libelle="Campagne", date_ouverture=aujourd_hui,
+                                   date_cloture=aujourd_hui + timedelta(days=30))
+
+
+def test_responsable_planifie_ouvre_et_ferme_avec_historique(client, responsable, campagne):
+    client.force_authenticate(responsable)
+    for etat in ("PLANIFIEE", "OUVERTE", "FERMEE"):
+        r = client.post(f"{URL}{campagne.pk}/etat/", {"etat": etat, "motif": "Test"}, format="json")
+        assert r.status_code == 200
+        assert r.data["etat"] == etat
+    lignes = client.get(f"{URL}{campagne.pk}/historique/").data
+    assert [(x["ancien_etat"], x["nouvel_etat"]) for x in lignes] == [
+        ("BROUILLON", "PLANIFIEE"), ("PLANIFIEE", "OUVERTE"), ("OUVERTE", "FERMEE")]
+    assert lignes[0]["auteur"] == "resp@ucsa.tg"
+    assert lignes[0]["motif"] == "Test"
+    assert lignes[0]["date"]
+
+
+def test_transition_interdite_ne_change_rien(client, responsable, campagne):
+    client.force_authenticate(responsable)
+    r = client.post(f"{URL}{campagne.pk}/etat/", {"etat": "FERMEE"}, format="json")
+    assert r.status_code == 400
+    campagne.refresh_from_db()
+    assert campagne.etat == EtatCampagne.BROUILLON
+    assert campagne.historique.count() == 0
+
+
+def test_etudiant_ne_change_pas_l_etat(client, etudiant, campagne):
+    client.force_authenticate(etudiant)
+    assert client.post(f"{URL}{campagne.pk}/etat/", {"etat": "PLANIFIEE"}, format="json").status_code == 403
+    assert client.get(f"{URL}{campagne.pk}/historique/").status_code == 403

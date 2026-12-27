@@ -71,3 +71,41 @@ def test_deconnexion_invalide_le_jeton_de_rafraichissement(client, responsable):
 
     r2 = client.post(URL_RAFRAICHIR, {"refresh": jetons["refresh"]}, format="json")
     assert r2.status_code == 401
+
+
+def test_deconnexion_ferme_les_routes_protegees(client, responsable):
+    # CA-US01.3 : le jeton d'accès est refusé dès la déconnexion
+    jetons = se_connecter(client, "resp@ucsa.tg", MDP).data
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {jetons['access']}")
+    assert client.get(URL_MOI).status_code == 200
+    client.post(URL_DECONNEXION, {"refresh": jetons["refresh"]}, format="json")
+    assert client.get(URL_MOI).status_code == 401
+
+
+def test_deconnexion_ferme_aussi_un_jeton_rafraichi(client, responsable):
+    jetons = se_connecter(client, "resp@ucsa.tg", MDP).data
+    nouveau = client.post(URL_RAFRAICHIR, {"refresh": jetons["refresh"]}, format="json").data
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {nouveau['access']}")
+    client.post(URL_DECONNEXION, {"refresh": jetons["refresh"]}, format="json")
+    assert client.get(URL_MOI).status_code == 401
+
+
+@pytest.mark.parametrize("donnees", [{}, {"refresh": None}, {"refresh": ""}, {"refresh": "faux"}])
+def test_deconnexion_refusee_sans_jeton_valide(client, responsable, donnees):
+    jetons = se_connecter(client, "resp@ucsa.tg", MDP).data
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {jetons['access']}")
+    assert client.post(URL_DECONNEXION, donnees, format="json").status_code == 400
+    assert client.get(URL_MOI).status_code == 200
+
+
+def test_deconnexion_refusee_avec_le_jeton_d_un_autre(client, responsable):
+    Utilisateur.objects.create_user("autre@ucsa.tg", password=MDP)
+    jetons_autre = se_connecter(client, "autre@ucsa.tg", MDP).data
+    jetons = se_connecter(client, "resp@ucsa.tg", MDP).data
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {jetons['access']}")
+    r = client.post(URL_DECONNEXION, {"refresh": jetons_autre["refresh"]}, format="json")
+    assert r.status_code == 400
+
+
+def test_superutilisateur_a_le_role_administrateur(db):
+    assert Utilisateur.objects.create_superuser("root", password=MDP).role == Role.ADMIN

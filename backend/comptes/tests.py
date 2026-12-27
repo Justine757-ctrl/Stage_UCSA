@@ -1,6 +1,8 @@
 import pytest
+from django.core.management import CommandError, call_command
 from rest_framework.test import APIClient
 
+from campagnes.models import Campagne
 from comptes.models import Role, Utilisateur
 
 URL_CONNEXION = "/api/auth/connexion/"
@@ -109,3 +111,18 @@ def test_deconnexion_refusee_avec_le_jeton_d_un_autre(client, responsable):
 
 def test_superutilisateur_a_le_role_administrateur(db):
     assert Utilisateur.objects.create_superuser("root", password=MDP).role == Role.ADMIN
+
+
+def test_seed_demo_peut_etre_relance(client, db, settings):
+    settings.DEBUG = True
+    call_command("seed_demo", mot_de_passe=MDP)
+    call_command("seed_demo", mot_de_passe=MDP)
+    assert Utilisateur.objects.count() == 6
+    assert Campagne.objects.get().accepte_candidatures()
+    assert se_connecter(client, "etudiant1", MDP).status_code == 200
+
+
+def test_seed_demo_refuse_hors_developpement(db, settings):
+    settings.DEBUG = False
+    with pytest.raises(CommandError):
+        call_command("seed_demo", mot_de_passe=MDP)

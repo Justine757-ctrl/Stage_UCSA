@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets
+.env
+
+# Node / React
+node_modules/
+frontend/dist/
+
+# Éditeurs et système
+.vscode/
+.idea/
+Thumbs.db

@@ -17,8 +17,19 @@ class DeconnexionView(APIView):
     """Invalide le jeton de rafraîchissement (CA01.3)."""
 
     def post(self, request):
+        refresh = request.data.get("refresh")
+        # RefreshToken(None) créerait un nouveau jeton au lieu d'échouer
+        if not isinstance(refresh, str) or not refresh:
+            return Response(
+                {"detail": "Le jeton de rafraîchissement est obligatoire."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
-            RefreshToken(request.data.get("refresh")).blacklist()
-        except (TokenError, TypeError):
+            jeton = RefreshToken(refresh)
+        except TokenError:
             return Response({"detail": "Jeton invalide"}, status=status.HTTP_400_BAD_REQUEST)
+        # On ne peut terminer que sa propre session
+        if str(jeton.get("user_id")) != str(request.user.pk):
+            return Response({"detail": "Jeton invalide"}, status=status.HTTP_400_BAD_REQUEST)
+        jeton.blacklist()
         return Response(status=status.HTTP_205_RESET_CONTENT)
